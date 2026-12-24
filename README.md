@@ -48,10 +48,8 @@ The full notebook took about 64 minutes on the machine above. Random seeds are f
 
 - Saadia Asghar
 - Ali Abbas
-- Zakaria Ahmed
+- Zakarya Ahmad
 
 Course: AI Lab
 
-## Acknowledgements
 
-Claude (Anthropic) was used as an AI tool for the code, experiments and report draft.
