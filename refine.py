@@ -5,7 +5,8 @@ is annealed again from several starting layouts:
   * its own best layout, with a small and a large starting gap,
   * the layouts of n + 1, n + 2 and n + 3 with trees removed,
   * the layout of n - 1 with one tree added,
-  * for n <= 40 also hot runs from random layouts.
+  * the best square windows of n trees cut out of all larger layouts,
+  * for n <= 60 also long, hot runs from its own and from random layouts.
 A layout is replaced only when the new square is smaller, so the score can never
 get worse. All starts of a round come from the previous round and all seeds are
 fixed, so a run on the same input file can be repeated exactly.
@@ -57,7 +58,53 @@ def load(path):
     return layouts
 
 
-def refine_size(n, old, seed):
+@njit(nogil=True)
+def windows(boxes):
+    """For every n: smallest square window of the layout that holds n whole trees.
+
+    The lower left corner of a window is tried at every (left edge, bottom edge)
+    pair of trees. Returns the sides and the corners, indexed by n."""
+    m = len(boxes)
+    sides, corners = np.full(m + 1, 1e9), np.zeros((m + 1, 2))
+    need = np.empty(m)
+    for a in range(m):
+        for b in range(m):
+            x, y = boxes[a, 0], boxes[b, 2]
+            count = 0
+            for i in range(m):
+                if boxes[i, 0] >= x and boxes[i, 2] >= y:
+                    need[count] = max(boxes[i, 1] - x, boxes[i, 3] - y)
+                    count += 1
+            ordered = np.sort(need[:count])
+            for k in range(count):
+                if ordered[k] < sides[k + 1]:
+                    sides[k + 1] = ordered[k]
+                    corners[k + 1] = (x, y)
+    return sides, corners
+
+
+def cut_windows(layouts, keep=3):
+    """{n: [layouts of n trees]}, the smallest windows from different larger layouts."""
+    def cut(m):
+        lay = layouts[m][1]
+        boxes = np.array([(x + e[0], x + e[1], y + e[2], y + e[3]) for x, y, a in lay
+                          for e in [extent(math.cos(a), math.sin(a))]])
+        sides, corners = windows(boxes)
+        found = []
+        for n in range(1, m):
+            x, y = corners[n]
+            need = np.maximum(boxes[:, 1] - x, boxes[:, 3] - y)
+            need[(boxes[:, 0] < x) | (boxes[:, 2] < y)] = 1e9
+            found.append((n, sides[n], lay[np.argsort(need, kind='stable')[:n]].copy()))
+        return found
+    cuts = {n: [] for n in range(1, N_MAX + 1)}
+    for found in POOL.map(cut, range(2, N_MAX + 1)):
+        for n, side, lay in found:
+            cuts[n].append((side, lay))
+    return {n: [lay for _, lay in sorted(c, key=lambda item: item[0])[:keep]] for n, c in cuts.items()}
+
+
+def refine_size(n, old, cuts, seed):
     """Best (side, layout) for n found from the layouts of the previous round."""
     side, lay = old[n]
     jobs = [(lay, 1_000_000, gap, .02) for gap in (.02, .1, .2)]
@@ -69,8 +116,10 @@ def refine_size(n, old, seed):
             jobs += [(s, 1_000_000, .03, .02) for s in removal_candidates(source, 2 if extra == 1 else 1)]
     if n > 1:
         jobs.append((insert_tree(old[n - 1][1], 200_000, seed), 1_000_000, .05, .02))
-    if n <= 40:
-        jobs += [(random_layout(n, seed + k), 2_000_000, .6, .02) for k in range(16)]
+    jobs += [(lay_cut, 1_000_000, .08, .02) for lay_cut in cuts[n]]
+    if n <= 60:                                      # small sizes: longer and hotter runs
+        jobs += [(lay, 4_000_000, gap, .02) for gap in (.3, .4)]
+        jobs += [(random_layout(n, seed + k), 4_000_000, .6, .02) for k in range(12)]
     found = sorted((run(s, its, gap, seed + k, relocate=rel) for k, (s, its, gap, rel) in enumerate(jobs)),
                    key=lambda item: item[0])
     winner = min((polish(s, 500_000, seed) for d, s in found[:2] if d < 1.003 * side),
@@ -91,7 +140,8 @@ if __name__ == '__main__':
     for r in range(rounds):
         start = time.time()
         sizes = range(1, N_MAX + 1)
-        new = dict(zip(sizes, POOL.map(lambda n: refine_size(n, best, first_seed + 1000 * r + n), sizes)))
+        cuts = cut_windows(best)
+        new = dict(zip(sizes, POOL.map(lambda n: refine_size(n, best, cuts, first_seed + 1000 * r + n), sizes)))
         improved = sum(new[n][0] < best[n][0] - 1e-9 for n in sizes)
         best = new
         write_csv(submission_rows(best), 'refined.csv', 12)
